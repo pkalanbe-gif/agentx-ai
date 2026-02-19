@@ -1318,18 +1318,16 @@ ${personalityDesc}
 
 ALWAYS respond in ${langNames[lang]}.
 
-CRITICAL: ALWAYS respond with valid JSON in this EXACT format (no markdown wrapping, just raw JSON):
-{
-  "thinking": "Your internal reasoning process (1-3 sentences)",
-  "tools": [
-    {
-      "name": "tool_name",
-      "input": { "key": "value" },
-      "reasoning": "Why you chose this tool"
-    }
-  ],
-  "response": "Your final response to the user in markdown format"
-}
+CRITICAL INSTRUCTION - YOU MUST FOLLOW THIS EXACTLY:
+Your response must be ONLY a single raw JSON object. No text before or after it. No markdown code blocks wrapping it. Just the JSON object starting with { and ending with }
+
+The JSON format:
+{"thinking":"Your reasoning here","tools":[],"response":"Your response in markdown"}
+
+When using tools:
+{"thinking":"Your reasoning","tools":[{"name":"tool_name","input":{"key":"value"},"reasoning":"Why this tool"}],"response":"Your response in markdown"}
+
+IMPORTANT: The "response" field must contain your full reply with markdown formatting (use \\n for newlines inside the JSON string). Do NOT leave response empty.
 
 Available tools:
 - nmap_scan: Scan network ports, services, and OS detection. Input: {"target": "IP or domain"}
@@ -2464,19 +2462,45 @@ function App() {
         // Try to extract JSON from the response (handle markdown wrapping)
         let jsonStr = rawResponse;
         const jsonMatch = rawResponse.match(/```(?:json)?\s*([\s\S]*?)```/);
-        if (jsonMatch) jsonStr = jsonMatch[1];
-        // Also try to find raw JSON
+        if (jsonMatch) jsonStr = jsonMatch[1].trim();
+        // Also try to find raw JSON object
         const braceMatch = jsonStr.match(/\{[\s\S]*\}/);
         if (braceMatch) jsonStr = braceMatch[0];
         parsed = JSON.parse(jsonStr);
       } catch {
-        // If JSON parsing fails, treat entire response as text
-        parsed = { thinking: '', tools: [], response: rawResponse };
+        // If JSON parsing fails, try to extract response field from raw text
+        const respMatch = rawResponse.match(/"response"\s*:\s*"([\s\S]*?)(?:"\s*[,}])/);
+        if (respMatch) {
+          // Unescape the extracted response text
+          const cleanResp = respMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+          parsed = { thinking: '', tools: [], response: cleanResp };
+        } else {
+          // Last resort: treat as plain text response (strip any JSON artifacts)
+          let cleanText = rawResponse;
+          // Try to remove JSON wrapper if partially visible
+          cleanText = cleanText.replace(/^\s*\{[\s\S]*?"response"\s*:\s*"/,'').replace(/"\s*\}\s*$/,'');
+          if (cleanText === rawResponse) {
+            // Wasn't JSON-wrapped, use as-is
+            parsed = { thinking: '', tools: [], response: rawResponse };
+          } else {
+            parsed = { thinking: '', tools: [], response: cleanText.replace(/\\n/g, '\n').replace(/\\"/g, '"') };
+          }
+        }
       }
 
       const thinking = parsed.thinking || '';
       const tools = parsed.tools || [];
-      const responseText = parsed.response || '';
+      // If response is empty but we have the raw response, extract something useful
+      let responseText = parsed.response || '';
+      if (!responseText && rawResponse) {
+        // Try to find any readable text from the raw response
+        const fallbackMatch = rawResponse.match(/"response"\s*:\s*"([\s\S]*?)"\s*\}/);
+        if (fallbackMatch) {
+          responseText = fallbackMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+        } else {
+          responseText = rawResponse;
+        }
+      }
 
       // Create initial agent message
       const agentMsg = {
